@@ -1,0 +1,53 @@
+name: Build NEXUS Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract NEXUS source archive
+        shell: pwsh
+        run: |
+          $zip = Join-Path $PWD 'NEXUS-source.zip'
+          [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String((Get-Content 'NEXUS-source.zip.b64' -Raw)))
+          $expected = '1f64bba96138ef61ed646add62d33d141949d2c52e20161e06ae0034cd681cf7'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Source checksum mismatch' }
+          Expand-Archive -Path $zip -DestinationPath project
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri CLI
+        working-directory: project
+        run: npm install
+      - name: Check JavaScript
+        working-directory: project
+        run: |
+          node --check ui/app.js
+          node --check ui/dock.js
+          node --check ui/icons.js
+          node tests/state_test.mjs
+      - name: Compile Rust and generate the installer
+        working-directory: project
+        run: npm run build
+      - name: Collect verified Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item project/src-tauri/target/release/nexus.exe release/NEXUS-Portable.exe
+          $setup = @(Get-ChildItem project/src-tauri/target/release/bundle/nsis/*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
+          Copy-Item $setup[0].FullName release/NEXUS-Setup.exe
+          Get-ChildItem release/*.exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String | Set-Content release/SHA256.txt
+          Copy-Item NEXUS-source.zip release/NEXUS-source.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-Windows-x64
+          path: release/
+          if-no-files-found: error
